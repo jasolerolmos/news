@@ -3,10 +3,92 @@ import axios from 'axios';
 import { JSDOM } from 'jsdom';
 import { Agent } from 'node:https';
 import { lookup } from 'node:dns';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 
 export const runtime = 'nodejs';
+
+interface StoredArticle {
+  url: string;
+  finalUrl: string;
+  title: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+  hitCount: number;
+}
+
+const articleMemoryCache = new Map<string, StoredArticle>();
+const dbScript = join(process.cwd(), 'scripts', 'article_db.py');
+
+function getCachedArticle(targetUrl: string): StoredArticle | null {
+  if (typeof execFileSync === 'function' && process.env.ARTICLES_DB_DISABLED !== '1') {
+    try {
+      const stdout = execFileSync(process.env.ELPAIS_PYTHON || 'python3', [dbScript, 'get', targetUrl], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (stdout && stdout !== 'null') {
+        const parsed = JSON.parse(stdout) as StoredArticle;
+        if (parsed && typeof parsed.body === 'string' && parsed.body.trim().length > 0) {
+          articleMemoryCache.set(parsed.url, parsed);
+          articleMemoryCache.set(parsed.finalUrl, parsed);
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback to in-memory cache if SQLite helper is unavailable.
+    }
+  }
+  const mem = articleMemoryCache.get(targetUrl);
+  if (!mem) return null;
+  const updated: StoredArticle = {
+    ...mem,
+    hitCount: mem.hitCount + 1,
+    updatedAt: mem.updatedAt,
+  };
+  articleMemoryCache.set(updated.url, updated);
+  articleMemoryCache.set(updated.finalUrl, updated);
+  return updated;
+}
+
+function saveCachedArticle(record: { url: string; finalUrl: string; title: string; body: string }): StoredArticle | null {
+  const body = record.body.trim();
+  if (!body) return null;
+  const now = new Date().toISOString();
+  const existing = articleMemoryCache.get(record.url) || articleMemoryCache.get(record.finalUrl);
+  let stored: StoredArticle = {
+    url: record.url,
+    finalUrl: record.finalUrl,
+    title: record.title.trim(),
+    body,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+    hitCount: existing?.hitCount || 1,
+  };
+  if (typeof execFileSync === 'function' && process.env.ARTICLES_DB_DISABLED !== '1') {
+    try {
+      const stdout = execFileSync(process.env.ELPAIS_PYTHON || 'python3', [dbScript, 'put'], {
+        input: JSON.stringify(record),
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      }).trim();
+      if (stdout && stdout !== 'null') {
+        const parsed = JSON.parse(stdout) as StoredArticle;
+        if (parsed && typeof parsed.body === 'string') {
+          stored = parsed;
+        }
+      }
+    } catch {
+      // Keep in-memory entry even if disk write fails.
+    }
+  }
+  articleMemoryCache.set(stored.url, stored);
+  articleMemoryCache.set(stored.finalUrl, stored);
+  return stored;
+}
 
 // Exact hostnames only: do not accept arbitrary subdomains or ports.
 const allowedHosts = new Set([
@@ -90,7 +172,9 @@ async function captureElPais(url: string): Promise<{ data: string; url: string }
 }
 
 export async function GET(request: Request) {
-  const raw = new URL(request.url).searchParams.get('url');
+  const reqUrl = new URL(request.url);
+  const raw = reqUrl.searchParams.get('url');
+  const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
   if (!raw || raw.length > 4096) {
     return NextResponse.json({ error: 'Se requiere una URL válida.' }, { status: 400 });
   }
@@ -106,15 +190,33 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Solo se admiten enlaces HTTPS de los medios compatibles.' }, { status: 400 });
   }
 
+  const normalizedUrl = url.toString();
+  if (!forceRefresh) {
+    const cached = getCachedArticle(normalizedUrl);
+    if (cached) {
+      return NextResponse.json(
+        {
+          title: cached.title,
+          body: cached.body,
+          url: cached.finalUrl,
+          cached: true,
+          cachedAt: cached.updatedAt,
+          hitCount: cached.hitCount,
+        },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   try {
     let html: string;
-    let finalUrl = url.toString();
+    let finalUrl = normalizedUrl;
     if (url.hostname === 'elpais.com' || url.hostname === 'www.elpais.com') {
       const captured = await captureElPais(finalUrl);
       html = captured.data;
       finalUrl = captured.url;
     } else {
-      const response = await axios.get<string>(url.toString(), {
+      const response = await axios.get<string>(normalizedUrl, {
         httpsAgent,
         family: 4,
         proxy: false,
@@ -155,7 +257,18 @@ export async function GET(request: Request) {
       if (body.length > 100) break;
     }
     dom.window.close();
-    return NextResponse.json({ title, body, url: finalUrl }, { headers: { 'Cache-Control': 'no-store' } });
+    const saved = saveCachedArticle({ url: normalizedUrl, finalUrl, title, body });
+    return NextResponse.json(
+      {
+        title,
+        body,
+        url: finalUrl,
+        cached: false,
+        cachedAt: saved?.updatedAt,
+        hitCount: saved?.hitCount ?? 1,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (error) {
     const code = error instanceof Error ? error.message : 'unknown error';
     console.error('Error fetching article:', code);

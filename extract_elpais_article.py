@@ -1,6 +1,7 @@
 import requests
 from bs4 import BeautifulSoup
 import json
+import sys
 
 # URL de ejemplo de una noticia de El País
 URL = "https://elpais.com/espana/2025-11-28/el-psoe-reivindica-que-expulso-a-abalos-hace-20-meses-pero-admite-la-dureza-del-golpe-el-segundo-secretario-de-organizacion-en-la-carcel.html"
@@ -123,4 +124,5 @@ def extract_elpais_article(url):
         print(f"{key}: {value[:100] if value and len(value) > 100 else value}")
 
 if __name__ == "__main__":
-    extract_elpais_article(URL)
+    target_url = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].strip() else URL
+    extract_elpais_article(target_url)

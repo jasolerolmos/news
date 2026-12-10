@@ -42,9 +42,10 @@ RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nod
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/scripts/elpais_capture.py ./scripts/elpais_capture.py
+COPY --from=builder /app/scripts/article_db.py ./scripts/article_db.py
 
 # Cambiar permisos
-RUN chown -R nextjs:nodejs /app
+RUN mkdir -p /app/data && chown -R nextjs:nodejs /app
 
 USER nextjs
 

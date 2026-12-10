@@ -26,7 +26,8 @@ La portada guarda los titulares y su fecha de carga **por medio** en `sessionSto
 
 - ABC, Ideal y Granada Hoy analizan HTML; El País y Xataka usan RSS.
 - FAZ y Süddeutsche figuran como **experimentales** y no están seleccionados por defecto. Su funcionamiento depende de la disponibilidad de sus sitios y feeds.
-- `/article?url=...` solicita a `/api/article` el texto disponible y ofrece un enlace a la publicación original. Para El País, la API captura el HTML de la respuesta con Chromium headless; para los demás medios mantiene la descarga HTTP anterior. El resultado depende de lo que el servidor entregue y puede ser parcial o bloqueado.
+- `/article?url=...` solicita a `/api/article` el texto disponible y ofrece un enlace a la publicación original. Cuando una noticia se lee por primera vez y su cuerpo es válido, se almacena en la base de datos SQLite local (`data/articles.db` mediante `scripts/article_db.py`). En visitas posteriores a esa misma noticia, se carga directamente desde la base de datos sin realizar peticiones a la web (salvo que se pulse **Recargar desde la web** o se añada `&refresh=1`).
+- Para consultar estadísticas de las noticias guardadas en la base de datos local: `python3 scripts/article_db.py stats`.
 - Las páginas anteriores `/<fuente>` y `/category/<id>` se conservan. La selección y la caché descritas aquí pertenecen a la **portada**; esas rutas independientes mantienen su carga propia. Las categorías por sección consultan ABC, El País e Ideal.
 
 ## Docker Compose
@@ -112,8 +113,10 @@ app/
   layout.tsx                   Estilos y acceso de vuelta
   globals.css, editorial.css, compact.css
 
-scripts/elpais_capture.py     Captura headless y proxy de salida
+scripts/elpais_capture.py     Captura directa/headless y proxy de salida
+scripts/article_db.py         Base de datos SQLite de noticias visitadas
 tests/article-api.test.cjs    Pruebas simuladas de la API de artículos
+tests/article_db_test.py      Pruebas de la base de datos SQLite de artículos
 tests/elpais_capture_test.py  Pruebas simuladas de validación y red
 tests/news-session.test.cjs    Pruebas automatizadas de la sesión
 ```

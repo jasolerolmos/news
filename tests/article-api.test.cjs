@@ -32,8 +32,8 @@ function harness() {
   const exports = {};
   const context = vm.createContext({ exports, require: requireMock, Buffer, URL, process, setTimeout, clearTimeout, console });
   vm.runInContext(compiled, context);
-  const req = url => new Request(`https://app.test/api/article?url=${encodeURIComponent(url)}`);
-  return { get: url => exports.GET(req(url)), calls, children };
+  const req = (url, refresh = false) => new Request(`https://app.test/api/article?url=${encodeURIComponent(url)}${refresh ? '&refresh=1' : ''}`);
+  return { get: (url, refresh = false) => exports.GET(req(url, refresh)), calls, children };
 }
 
 test('El Pais uses a child process and returns only confirmed result', async () => {
@@ -80,4 +80,29 @@ test('concurrent requests for the same article share one browser', async () => {
   h.children[0].complete({ html: 'Un parrafo suficientemente largo para verificar la respuesta del lector y preservar texto sin ejecutar scripts.', url: 'https://elpais.com/a' });
   assert.equal((await first).status, 200);
   assert.equal((await second).status, 200);
+});
+
+test('visited articles are served from database cache without new web requests unless refreshed', async () => {
+  const h = harness();
+  const url = 'https://elpais.com/espana/cached.html';
+  const firstReq = h.get(url);
+  assert.equal(h.calls.spawn.length, 1);
+  h.children[0].complete({ html: 'Un parrafo suficientemente largo para verificar que la noticia se guarda en la base de datos local tras la primera lectura.', url });
+  const first = await firstReq;
+  assert.equal(first.status, 200);
+  assert.equal(first.data.cached, false);
+
+  const second = await h.get(url);
+  assert.equal(second.status, 200);
+  assert.equal(second.data.cached, true);
+  assert.equal(second.data.hitCount, 2);
+  assert.equal(h.calls.spawn.length, 1);
+
+  const refreshedReq = h.get(url, true);
+  assert.equal(h.calls.spawn.length, 2);
+  h.children[1].complete({ html: 'Un parrafo actualizado suficientemente largo cuando el usuario solicita recargar la noticia desde la fuente original.', url });
+  const refreshed = await refreshedReq;
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.data.cached, false);
+  assert.match(refreshed.data.body, /actualizado/);
 });
